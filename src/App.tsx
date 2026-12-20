@@ -18,7 +18,6 @@ import {
   saveSettings,
 } from './utils/storage';
 import {
-  buildProxyUrl,
   createId,
   createTab,
   getDisplayHost,
@@ -29,11 +28,13 @@ import {
   isSearchUrl,
   resolveAddressInput,
 } from './utils/url';
+import { fetchPageDataSmart } from './utils/backend';
 import { TabStrip } from './components/TabStrip';
 import { NavigationBar } from './components/NavigationBar';
 import { BookmarksBar } from './components/BookmarksBar';
 import { InspectorPanel } from './components/InspectorPanel';
 import { NestedBrowser } from './components/NestedBrowser';
+import { WebViewport } from './components/WebViewport';
 import { NewTabPage } from './components/pages/NewTabPage';
 import { SearchPage } from './components/pages/SearchPage';
 import { ReaderView } from './components/pages/ReaderView';
@@ -123,9 +124,7 @@ export default function App() {
       if (isInternalUrl(targetUrl)) return;
       updateTab(tabId, (t) => ({ ...t, pageDataLoading: true, pageDataError: null }));
       try {
-        const res = await fetch(`/api/page-data?url=${encodeURIComponent(targetUrl)}`);
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Could not inspect this page.');
+        const { data } = await fetchPageDataSmart(targetUrl);
         updateTab(tabId, (t) =>
           t.url !== targetUrl
             ? t
@@ -559,20 +558,30 @@ export default function App() {
       );
     }
 
-    const src = tab.renderMode === 'direct' ? tab.url : buildProxyUrl(tab.url, tab.id);
-
     const frameElement = (
-      <iframe
-        ref={(el) => {
+      <WebViewport
+        tab={tab}
+        registerIframe={(el) => {
           iframeRefs.current[tab.id] = el;
         }}
-        key={`${tab.id}-${tab.reloadNonce}-${tab.renderMode}`}
-        src={src}
-        title={tab.title || 'Web viewport'}
-        sandbox="allow-scripts allow-forms allow-popups"
-        referrerPolicy="no-referrer"
-        onLoad={() => updateTab(tab.id, (t) => ({ ...t, loading: false }))}
-        className="w-full h-full border-0 bg-white"
+        onLoadDone={() => updateTab(tab.id, (t) => ({ ...t, loading: false }))}
+        onSwitchMode={(mode) => handleChangeRenderMode(tab.id, mode)}
+        onRetry={() => {
+          updateTab(tab.id, (t) => ({
+            ...t,
+            loading: t.renderMode !== 'reader',
+            reloadNonce: t.reloadNonce + 1,
+          }));
+          void fetchTabPageData(tab.id, tab.url);
+        }}
+        onStaticMeta={(title, favicon, finalUrl) => {
+          updateTab(tab.id, (t) => ({
+            ...t,
+            title: title || t.title,
+            favicon: favicon || t.favicon,
+          }));
+          if (title) recordHistory(finalUrl, title, favicon);
+        }}
       />
     );
 

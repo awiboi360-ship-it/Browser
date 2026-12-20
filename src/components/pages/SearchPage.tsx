@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ExternalLink, Loader2, Search } from 'lucide-react';
 import type { SearchResult } from '../../types';
+import { searchWebSmart } from '../../utils/backend';
 
 interface SearchPageProps {
   query: string;
@@ -30,18 +31,11 @@ export function SearchPage({ query, onNavigate }: SearchPageProps) {
     setLoading(true);
     setError(null);
 
-    fetch(`/api/search?q=${encodeURIComponent(query.trim())}`)
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || 'Search failed');
-        }
-        return data;
-      })
+    searchWebSmart(query.trim())
       .then((data) => {
         if (cancelled) return;
-        setResults(Array.isArray(data.results) ? data.results : []);
-        setTookMs(typeof data.tookMs === 'number' ? data.tookMs : null);
+        setResults(data.results);
+        setTookMs(data.tookMs);
         setLoading(false);
       })
       .catch((err) => {

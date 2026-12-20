@@ -749,6 +749,11 @@ async function startServer() {
     next();
   });
 
+  // Health check so the client knows whether the server proxy is running
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, service: 'aperture-proxy' });
+  });
+
   // Main proxy route for loading real websites inside sandboxed iframes
   app.get('/api/proxy', async (req: Request, res: Response) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';

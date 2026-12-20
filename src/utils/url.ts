@@ -87,7 +87,15 @@ export function resolveAddressInput(rawInput: string): string {
   }
 
   if (/^https?:\/\//i.test(trimmed)) {
-    return isSafeHttpUrl(trimmed) ? trimmed : `aperture://search?q=${encodeURIComponent(trimmed)}`;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.toString();
+      }
+    } catch {
+      // fall through to search
+    }
+    return `aperture://search?q=${encodeURIComponent(trimmed)}`;
   }
 
   // Bare domain / URL detection (must contain a dot, no spaces, valid host pattern)
@@ -97,8 +105,12 @@ export function resolveAddressInput(rawInput: string): string {
     /^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+(?::\d{1,5})?(?:[/?#].*)?$/.test(trimmed);
 
   if (looksLikeDomain) {
-    const candidate = `https://${trimmed}`;
-    if (isSafeHttpUrl(candidate)) return candidate;
+    try {
+      const candidate = new URL(`https://${trimmed}`);
+      if (candidate.protocol === 'https:') return candidate.toString();
+    } catch {
+      // fall through to search
+    }
   }
 
   return `aperture://search?q=${encodeURIComponent(trimmed)}`;
@@ -111,7 +123,8 @@ export function buildProxyUrl(targetUrl: string, tabId: string): string {
 export function createTab(
   initialUrl = 'aperture://newtab',
   renderMode: RenderMode = 'proxy',
-  pinned = false
+  pinned = false,
+  startLoading = false
 ): BrowserTab {
   const url = initialUrl || 'aperture://newtab';
   return {
@@ -121,7 +134,7 @@ export function createTab(
     favicon: '',
     history: [url],
     historyIndex: 0,
-    loading: !isInternalUrl(url),
+    loading: startLoading && !isInternalUrl(url),
     error: null,
     pinned,
     renderMode,

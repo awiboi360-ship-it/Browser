@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Layers } from 'lucide-react';
 import type { BookmarkItem, BrowserTab, HistoryEntry, RenderMode } from '../types';
 import {
-  buildProxyUrl,
   createTab,
   getSearchQueryFromUrl,
   getTitleForUrl,
@@ -11,8 +10,10 @@ import {
   isSearchUrl,
   resolveAddressInput,
 } from '../utils/url';
+import { fetchPageDataSmart } from '../utils/backend';
 import { TabStrip } from './TabStrip';
 import { NavigationBar } from './NavigationBar';
+import { WebViewport } from './WebViewport';
 import { NewTabPage } from './pages/NewTabPage';
 import { SearchPage } from './pages/SearchPage';
 import { ReaderView } from './pages/ReaderView';
@@ -53,9 +54,7 @@ export function NestedBrowser({
       if (isInternalUrl(targetUrl)) return;
       updateTab(tabId, (t) => ({ ...t, pageDataLoading: true, pageDataError: null }));
       try {
-        const res = await fetch(`/api/page-data?url=${encodeURIComponent(targetUrl)}`);
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Could not load page details');
+        const { data } = await fetchPageDataSmart(targetUrl);
         updateTab(tabId, (t) =>
           t.url !== targetUrl
             ? t
@@ -291,21 +290,35 @@ export function NestedBrowser({
       );
     }
 
-    const src =
-      activeTab.renderMode === 'direct'
-        ? activeTab.url
-        : buildProxyUrl(activeTab.url, activeTab.id);
-
     return (
-      <iframe
-        ref={iframeRef}
-        key={`${activeTab.id}-${activeTab.reloadNonce}-${activeTab.renderMode}`}
-        src={src}
-        title={activeTab.title || 'Nested browser viewport'}
-        sandbox="allow-scripts allow-forms allow-popups"
-        referrerPolicy="no-referrer"
-        onLoad={() => updateTab(activeTab.id, (t) => ({ ...t, loading: false }))}
-        className="w-full h-full border-0 bg-white"
+      <WebViewport
+        tab={activeTab}
+        registerIframe={(el) => {
+          iframeRef.current = el;
+        }}
+        onLoadDone={() => updateTab(activeTab.id, (t) => ({ ...t, loading: false }))}
+        onSwitchMode={(mode: RenderMode) => {
+          updateTab(activeTab.id, (t) => ({
+            ...t,
+            renderMode: mode,
+            loading: mode !== 'reader',
+            reloadNonce: t.reloadNonce + 1,
+          }));
+          if (mode === 'reader' && !activeTab.pageData) {
+            void fetchTabPageData(activeTab.id, activeTab.url);
+          }
+        }}
+        onRetry={handleReload}
+        onStaticMeta={(title, favicon, finalUrl) => {
+          updateTab(activeTab.id, (t) => ({
+            ...t,
+            title: title || t.title,
+            favicon: favicon || t.favicon,
+          }));
+          if (onRecordHistory && title) {
+            onRecordHistory(finalUrl, title, favicon);
+          }
+        }}
       />
     );
   };
