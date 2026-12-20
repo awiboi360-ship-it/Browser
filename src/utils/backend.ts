@@ -3,12 +3,60 @@ import type { PageDataResponse, PageMeta, ReaderBlock, SearchResult } from '../t
 let cachedBackendAvailable: boolean | null = null;
 let detectionPromise: Promise<boolean> | null = null;
 
+const DIRECT_EMBED_HOSTS = new Set([
+  'example.com',
+  'www.example.com',
+  'example.org',
+  'www.example.org',
+  'example.net',
+  'www.example.net',
+]);
+
+export function isStaticHostDomain(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return host.endsWith('.github.io') || host.endsWith('.gitlab.io') || host.endsWith('.bitbucket.io');
+}
+
+export function canDirectEmbedInStatic(targetUrl: string): boolean {
+  try {
+    const parsed = new URL(targetUrl);
+    return DIRECT_EMBED_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+export function isGoogleHost(targetUrl: string): boolean {
+  try {
+    const parsed = new URL(targetUrl);
+    const host = parsed.hostname.toLowerCase();
+    return host === 'google.com' || host === 'www.google.com';
+  } catch {
+    return false;
+  }
+}
+
+export function isHackerNewsHost(targetUrl: string): boolean {
+  try {
+    const parsed = new URL(targetUrl);
+    const host = parsed.hostname.toLowerCase();
+    return host === 'news.ycombinator.com';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Probes `/api/health` to determine whether the Aperture Express proxy server is running.
- * Returns `false` when deployed on static hosts such as GitHub Pages, Netlify, or S3.
+ * Immediately returns `false` on known static hosts such as GitHub Pages to avoid 404 requests.
  */
 export async function detectBackend(): Promise<boolean> {
   if (cachedBackendAvailable !== null) return cachedBackendAvailable;
+  if (isStaticHostDomain()) {
+    cachedBackendAvailable = false;
+    return false;
+  }
   if (detectionPromise) return detectionPromise;
 
   detectionPromise = (async () => {
@@ -208,7 +256,7 @@ function getWikipediaRestHtmlUrl(targetUrl: string): string | null {
   }
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 9000): Promise<Response> {
+async function fetchWithTimeout(url: string, timeoutMs = 8000): Promise<Response> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -218,9 +266,170 @@ async function fetchWithTimeout(url: string, timeoutMs = 9000): Promise<Response
   }
 }
 
+function markdownToReaderData(md: string, targetUrl: string, loadTimeMs: number): PageDataResponse {
+  const lines = md.split(/\r?\n/);
+  let title = '';
+  const blocks: ReaderBlock[] = [];
+  let totalWords = 0;
+
+  let listBuffer: string[] = [];
+  const flushList = () => {
+    if (listBuffer.length > 0) {
+      blocks.push({ type: 'list', items: listBuffer });
+      listBuffer = [];
+    }
+  };
+
+  let inBody = false;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.startsWith('Title:')) {
+      title = line.slice('Title:'.length).trim();
+      continue;
+    }
+    if (line.startsWith('Markdown Content:')) {
+      inBody = true;
+      continue;
+    }
+    if (line.startsWith('URL Source:')) {
+      continue;
+    }
+    if (!inBody && lines.some((l) => l.startsWith('Markdown Content:'))) {
+      continue;
+    }
+    if (!line) {
+      flushList();
+      continue;
+    }
+
+    const headingMatch = line.match(/^(#{1,4})\s+(.*)$/);
+    if (headingMatch) {
+      flushList();
+      const text = headingMatch[2].replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim();
+      if (text) {
+        blocks.push({ type: 'heading', level: headingMatch[1].length, text });
+        totalWords += text.split(/\s+/).length;
+      }
+      continue;
+    }
+
+    const bulletMatch = line.match(/^[-*+]\s+(.*)$/);
+    if (bulletMatch) {
+      const text = bulletMatch[1].replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim();
+      if (text) {
+        listBuffer.push(text);
+        totalWords += text.split(/\s+/).length;
+      }
+      continue;
+    }
+
+    flushList();
+    const cleaned = line
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .trim();
+
+    if (cleaned.length >= 10) {
+      if (cleaned.startsWith('>')) {
+        blocks.push({ type: 'blockquote', text: cleaned.slice(1).trim() });
+      } else {
+        blocks.push({ type: 'paragraph', text: cleaned });
+      }
+      totalWords += cleaned.split(/\s+/).length;
+    }
+    if (blocks.length >= 140) break;
+  }
+  flushList();
+
+  let host = targetUrl;
+  try {
+    host = new URL(targetUrl).hostname.replace(/^www\./, '');
+  } catch {
+    // keep targetUrl
+  }
+
+  return {
+    finalUrl: targetUrl,
+    status: 200,
+    statusText: 'OK',
+    contentType: 'text/markdown; charset=utf-8',
+    byteLength: md.length,
+    loadTimeMs,
+    redirectCount: 0,
+    headers: {
+      'content-type': 'text/markdown; charset=utf-8',
+      'x-aperture-mode': 'static-reader-relay',
+    },
+    meta: {
+      title: title || host,
+      description: '',
+      favicon: `https://${host}/favicon.ico`,
+      siteName: host,
+      author: '',
+      charset: 'utf-8',
+      canonicalUrl: targetUrl,
+      linkCount: 0,
+      imageCount: 0,
+    },
+    reader: {
+      title: title || host,
+      byline: '',
+      siteName: host,
+      description: '',
+      readingTimeMin: Math.max(1, Math.round(totalWords / 220)),
+      wordCount: totalWords,
+      blocks,
+    },
+    rawSource: md.slice(0, 120_000),
+    sourceTruncated: md.length > 120_000,
+  };
+}
+
+/**
+ * Fetches Hacker News top stories directly via the official CORS-enabled Firebase API.
+ * Used in static hosting mode when `news.ycombinator.com` is opened.
+ */
+export async function fetchHackerNewsTopStories(limit = 25): Promise<
+  Array<{ id: number; title: string; url: string; by: string; score: number; descendants: number }>
+> {
+  const idsRes = await fetchWithTimeout('https://hacker-news.firebaseio.com/v0/topstories.json', 7000);
+  if (!idsRes.ok) throw new Error('Unable to load Hacker News stories.');
+  const ids: number[] = await idsRes.json();
+  const topIds = ids.slice(0, limit);
+  const items = await Promise.all(
+    topIds.map(async (id) => {
+      try {
+        const res = await fetchWithTimeout(
+          `https://hacker-news.firebaseio.com/v0/item/${id}.json`,
+          6000
+        );
+        if (!res.ok) return null;
+        return await res.json();
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  return items
+    .filter((item): item is Record<string, unknown> => Boolean(item && item.title))
+    .map((item) => ({
+      id: Number(item.id),
+      title: String(item.title),
+      url:
+        typeof item.url === 'string' && /^https?:\/\//i.test(item.url)
+          ? item.url
+          : `https://news.ycombinator.com/item?id=${String(item.id)}`,
+      by: String(item.by || 'user'),
+      score: Number(item.score || 0),
+      descendants: Number(item.descendants || 0),
+    }));
+}
+
 /**
  * Fetches external HTML directly in the browser when hosted statically (e.g. GitHub Pages).
- * Tries CORS-native Wikipedia REST API first, then public CORS relays in sequence.
+ * Tries CORS-native Wikipedia REST API first, then `allorigins.win/raw`, then `/get`, then `codetabs`.
  */
 export async function fetchExternalHtmlStatic(
   targetUrl: string
@@ -238,7 +447,19 @@ export async function fetchExternalHtmlStatic(
     });
   }
 
-  // Public CORS relay 1: allorigins.win JSON endpoint
+  // Primary public CORS relay: allorigins.win /raw (returns raw HTML with CORS header)
+  attempts.push(async () => {
+    const res = await fetchWithTimeout(
+      `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
+      9000
+    );
+    if (!res.ok) throw new Error(`Relay returned HTTP ${res.status}`);
+    const html = await res.text();
+    if (!html.trim()) throw new Error('Empty response from relay');
+    return { html, finalUrl: targetUrl };
+  });
+
+  // Secondary relay: allorigins.win /get JSON endpoint
   attempts.push(async () => {
     const res = await fetchWithTimeout(
       `https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`,
@@ -258,11 +479,11 @@ export async function fetchExternalHtmlStatic(
     };
   });
 
-  // Public CORS relay 2: codetabs proxy
+  // Tertiary relay: codetabs proxy
   attempts.push(async () => {
     const res = await fetchWithTimeout(
       `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`,
-      9000
+      8000
     );
     if (!res.ok) throw new Error(`Relay returned HTTP ${res.status}`);
     const html = await res.text();
@@ -281,6 +502,18 @@ export async function fetchExternalHtmlStatic(
   }
 
   throw lastError || new Error('Unable to fetch this site in static mode.');
+}
+
+/**
+ * Fetches readable text via Jina Reader API (CORS enabled) as a reliable static-mode fallback.
+ */
+export async function fetchReaderFallbackStatic(targetUrl: string): Promise<PageDataResponse> {
+  const start = Date.now();
+  const res = await fetchWithTimeout(`https://r.jina.ai/${targetUrl}`, 10000);
+  if (!res.ok) throw new Error(`Reader relay returned HTTP ${res.status}`);
+  const text = await res.text();
+  if (!text.trim()) throw new Error('Empty reader response.');
+  return markdownToReaderData(text, targetUrl, Date.now() - start);
 }
 
 function resolveClientUrl(raw: string | null, baseUrl: string): string {
@@ -351,7 +584,6 @@ export function parseHtmlToPageData(
     imageCount: doc.querySelectorAll('img').length,
   };
 
-  // Extract reader blocks using real DOM (safe, zero raw HTML injection)
   const container =
     doc.querySelector('article') || doc.querySelector('main') || doc.body || doc.documentElement;
   const blocks: ReaderBlock[] = [];
@@ -441,7 +673,7 @@ export function parseHtmlToPageData(
 
 /**
  * Fetches page metadata + reader blocks using the Express backend when available,
- * or client-side CORS fallback when deployed statically.
+ * or client-side CORS fallback (with Jina Reader fallback) when deployed statically.
  */
 export async function fetchPageDataSmart(
   targetUrl: string
@@ -456,13 +688,17 @@ export async function fetchPageDataSmart(
       if (!res.ok) throw new Error(json.error || 'Could not load page details.');
       return { data: json as PageDataResponse, mode: 'server' };
     }
-    // Unexpected non-JSON (e.g. static host 404 fallback)
     cachedBackendAvailable = false;
   }
 
-  const fetched = await fetchExternalHtmlStatic(targetUrl);
-  const data = parseHtmlToPageData(fetched.html, fetched.finalUrl, fetched.loadTimeMs);
-  return { data, html: fetched.html, mode: 'static' };
+  try {
+    const fetched = await fetchExternalHtmlStatic(targetUrl);
+    const data = parseHtmlToPageData(fetched.html, fetched.finalUrl, fetched.loadTimeMs);
+    return { data, html: fetched.html, mode: 'static' };
+  } catch {
+    const readerData = await fetchReaderFallbackStatic(targetUrl);
+    return { data: readerData, mode: 'static' };
+  }
 }
 
 /**
@@ -532,7 +768,7 @@ export async function searchWebSmart(
     // ignore DDG instant answer error
   }
 
-  // Wikipedia OpenSearch & Search API (CORS enabled with origin=*)
+  // Wikipedia Search API (CORS enabled with origin=*)
   try {
     const wikiRes = await fetchWithTimeout(
       `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=10&format=json&origin=*`,

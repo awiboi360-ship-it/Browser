@@ -566,6 +566,7 @@ export default function App() {
         }}
         onLoadDone={() => updateTab(tab.id, (t) => ({ ...t, loading: false }))}
         onSwitchMode={(mode) => handleChangeRenderMode(tab.id, mode)}
+        onNavigate={(url, newTab) => navigateTab(tab.id, url, newTab)}
         onRetry={() => {
           updateTab(tab.id, (t) => ({
             ...t,

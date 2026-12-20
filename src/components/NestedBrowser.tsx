@@ -297,6 +297,7 @@ export function NestedBrowser({
           iframeRef.current = el;
         }}
         onLoadDone={() => updateTab(activeTab.id, (t) => ({ ...t, loading: false }))}
+        onNavigate={(url, newTab) => navigateTab(activeTab.id, url, newTab)}
         onSwitchMode={(mode: RenderMode) => {
           updateTab(activeTab.id, (t) => ({
             ...t,
