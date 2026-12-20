@@ -1,0 +1,6 @@
+{
+  "name": "Aperture Browser",
+  "description": "A full-featured browser inside your browser with real web proxying, tabs, split view, reader mode, bookmarks, history, search, and a live page inspector.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
